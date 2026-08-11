@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { DayHistory } from "./components/DayHistory";
 import { DrinkComposer } from "./components/DrinkComposer";
 import { ForecastPanel } from "./components/ForecastPanel";
 import { FDA_REFERENCE } from "./domain/catalog";
-import { runBaselineEvaluation } from "./domain/evaluation";
 import {
   loadStoredDay,
   localDateKey,
@@ -12,6 +11,11 @@ import {
 import type { DrinkEntry, StoredDay } from "./domain/types";
 
 type Theme = "light" | "dark";
+
+type UndoAction =
+  | { type: "add"; entry: DrinkEntry }
+  | { type: "remove"; entry: DrinkEntry }
+  | { type: "edit"; before: DrinkEntry; after: DrinkEntry };
 
 function initialTheme(): Theme {
   const stored = window.localStorage.getItem("caffeine-check-theme");
@@ -73,61 +77,17 @@ function MethodPanel() {
   );
 }
 
-function EvidenceRail() {
-  const evaluation = useMemo(() => runBaselineEvaluation(), []);
-
-  return (
-    <aside className="evidence-rail" aria-label="Project thesis and evidence">
-      <div className="rail-sticky">
-        <p className="folio">Field note / 02</p>
-        <h1>
-          Make the next cup fit the night you want.
-        </h1>
-        <p className="rail-lede">
-          Preview how a cup may shape tonight before it becomes part of your
-          day.
-        </p>
-
-        <div className="rail-rule" />
-
-        <dl className="evidence-grid">
-          <div>
-            <dt>{evaluation.passed}/{evaluation.total}</dt>
-            <dd>documented baseline cases passing</dd>
-          </div>
-          <div>
-            <dt>4–6h</dt>
-            <dd>half-life range visualised</dd>
-          </div>
-          <div>
-            <dt>0</dt>
-            <dd>unknown drinks assigned invented values</dd>
-          </div>
-        </dl>
-
-        <div className="trust-contract">
-          <span className="eyebrow">The AI trust contract</span>
-          <p>
-            A model may understand language and ask a better question. It never
-            authors the caffeine number.
-          </p>
-        </div>
-
-        <p className="rail-caption">
-          A portfolio experiment in responsible AI interaction design,
-          quantitative uncertainty, and calmer health communication.
-        </p>
-      </div>
-    </aside>
-  );
-}
-
 export default function App() {
   const [day, setDay] = useState<StoredDay>(() =>
     loadStoredDay(window.localStorage),
   );
   const [now, setNow] = useState(() => Date.now());
   const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [previewEntry, setPreviewEntry] = useState<DrinkEntry | null>(null);
+  const [restoreDraft, setRestoreDraft] = useState<DrinkEntry | null>(null);
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [undoAction, setUndoAction] = useState<UndoAction | null>(null);
+  const [notice, setNotice] = useState("");
 
   useEffect(() => {
     saveStoredDay(window.localStorage, day);
@@ -155,19 +115,93 @@ export default function App() {
     window.localStorage.setItem("caffeine-check-theme", theme);
   }, [theme]);
 
-  const handleAdd = useCallback((entry: DrinkEntry) => {
-    setDay((current) => ({
-      ...current,
-      entries: [...current.entries, entry],
-    }));
+  const handleAdd = useCallback(
+    (entry: DrinkEntry) => {
+      const existing = day.entries.find((item) => item.id === entry.id);
+      setUndoAction(
+        existing
+          ? { type: "edit", before: existing, after: entry }
+          : { type: "add", entry },
+      );
+      setDay((current) => ({
+        ...current,
+        entries: current.entries.some((item) => item.id === entry.id)
+          ? current.entries.map((item) =>
+              item.id === entry.id ? entry : item,
+            )
+          : [...current.entries, entry],
+      }));
+      setPreviewEntry(null);
+      setRestoreDraft(null);
+      setEditingEntryId(null);
+      setNotice(
+        editingEntryId
+          ? `${entry.label} updated.`
+          : entry.consumedAt > now + 60_000
+            ? `${entry.label} saved as a future plan.`
+          : `${entry.label} added to today's curve.`,
+      );
+    },
+    [day.entries, editingEntryId, now],
+  );
+
+  const handleRemove = useCallback(
+    (id: string) => {
+      const removed = day.entries.find((entry) => entry.id === id);
+      if (!removed) return;
+      setUndoAction({ type: "remove", entry: removed });
+      setNotice(`${removed.label} removed.`);
+      setDay((current) => ({
+        ...current,
+        entries: current.entries.filter((entry) => entry.id !== id),
+      }));
+    },
+    [day.entries],
+  );
+
+  const handleEdit = useCallback((entry: DrinkEntry) => {
+    setEditingEntryId(entry.id);
+    setRestoreDraft(entry);
+    setNotice(`${entry.label} opened for editing.`);
+    window.requestAnimationFrame(() => {
+      document.getElementById("composer-title")?.scrollIntoView({
+        block: "start",
+        behavior: "smooth",
+      });
+    });
   }, []);
 
-  const handleRemove = useCallback((id: string) => {
-    setDay((current) => ({
-      ...current,
-      entries: current.entries.filter((entry) => entry.id !== id),
-    }));
-  }, []);
+  function undoLastAction() {
+    if (!undoAction) return;
+
+    if (undoAction.type === "add") {
+      setDay((current) => ({
+        ...current,
+        entries: current.entries.filter(
+          (entry) => entry.id !== undoAction.entry.id,
+        ),
+      }));
+      setRestoreDraft(undoAction.entry);
+      setEditingEntryId(null);
+      setNotice("Addition undone. The cup is back in preview.");
+    } else if (undoAction.type === "remove") {
+      setDay((current) => ({
+        ...current,
+        entries: [...current.entries, undoAction.entry],
+      }));
+      setNotice(`${undoAction.entry.label} restored.`);
+    } else {
+      setDay((current) => ({
+        ...current,
+        entries: current.entries.map((entry) =>
+          entry.id === undoAction.after.id ? undoAction.before : entry,
+        ),
+      }));
+      setNotice("Edit undone.");
+    }
+
+    setUndoAction(null);
+  }
 
   function clearToday() {
     if (
@@ -176,16 +210,27 @@ export default function App() {
       )
     ) {
       setDay((current) => ({ ...current, entries: [] }));
+      setUndoAction(null);
+      setNotice("Today's journal cleared.");
     }
   }
 
+  const calculationEntries = editingEntryId
+    ? day.entries.filter((entry) => entry.id !== editingEntryId)
+    : day.entries;
+
   const forecast = (
     <ForecastPanel
-      entries={day.entries}
+      entries={calculationEntries}
+      projectedEntry={previewEntry ?? undefined}
       bedtime={day.context.bedtime}
       now={now}
     />
   );
+
+  const handlePreviewChange = useCallback((entry: DrinkEntry | null) => {
+    setPreviewEntry(entry);
+  }, []);
 
   return (
     <>
@@ -200,7 +245,24 @@ export default function App() {
           </span>
         </a>
         <div className="header-tools">
-          <span className="local-note">Your data stays in this browser</span>
+          <div className="bedtime-control header-bedtime">
+            <label htmlFor="bedtime">Bedtime</label>
+            <input
+              id="bedtime"
+              type="time"
+              aria-label="Bedtime"
+              value={day.context.bedtime}
+              onChange={(event) =>
+                setDay((current) => ({
+                  ...current,
+                  context: {
+                    ...current.context,
+                    bedtime: event.target.value,
+                  },
+                }))
+              }
+            />
+          </div>
           <button
             type="button"
             className="theme-button"
@@ -220,47 +282,50 @@ export default function App() {
         </div>
       </header>
 
-      <main id="top" className="page-grid">
-        <EvidenceRail />
-
+      <main
+        id="top"
+        className={`page-grid ${previewEntry ? "has-preview" : ""}`}
+      >
         <div className="tool-column">
-          <section className="context-strip" aria-label="Tonight's sleep target">
-            <div>
-              <span className="eyebrow">Tonight</span>
-              <strong>Sleep target</strong>
-            </div>
-            <div className="bedtime-control">
-              <label htmlFor="bedtime">Bedtime</label>
-              <input
-                id="bedtime"
-                type="time"
-                value={day.context.bedtime}
-                onChange={(event) =>
-                  setDay((current) => ({
-                    ...current,
-                    context: {
-                      ...current.context,
-                      bedtime: event.target.value,
-                    },
-                  }))
-                }
-              />
-            </div>
-          </section>
+          {day.entries.length === 0 && !previewEntry && (
+            <section className="compact-intro" aria-labelledby="intro-title">
+              <span className="eyebrow">Next cup / tonight's sleep</span>
+              <h1 id="intro-title">Make the next cup fit the night you want.</h1>
+              <p>
+                Preview the bedtime impact before the cup becomes part of your
+                day.
+              </p>
+            </section>
+          )}
 
-          {day.entries.length > 0 && forecast}
+          {(previewEntry || day.entries.length > 0) && forecast}
 
           <DrinkComposer
             onAdd={handleAdd}
-            entries={day.entries}
+            onPreviewChange={handlePreviewChange}
+            entries={calculationEntries}
             bedtime={day.context.bedtime}
             now={now}
+            restoreDraft={restoreDraft}
+            isEditing={Boolean(editingEntryId)}
           />
+
+          {notice && (
+            <div className="action-notice" role="status" aria-live="polite">
+              <span>{notice}</span>
+              {undoAction && (
+                <button type="button" onClick={undoLastAction}>
+                  Undo
+                </button>
+              )}
+            </div>
+          )}
 
           {day.entries.length > 0 && (
             <DayHistory
               entries={day.entries}
               now={now}
+              onEdit={handleEdit}
               onRemove={handleRemove}
               onClear={clearToday}
             />
@@ -274,7 +339,7 @@ export default function App() {
               medication, pregnancy, health conditions, and preparation can
               change how caffeine affects you.
             </p>
-            <span>Designed as an explainable product experiment.</span>
+            <span>Responsible AI case study · Your data stays in this browser</span>
           </footer>
         </div>
       </main>
