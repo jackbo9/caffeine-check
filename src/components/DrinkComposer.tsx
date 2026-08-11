@@ -1,6 +1,14 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { activeRangeAt, nextBedtime } from "../domain/caffeine";
 import { MANUAL_PRESETS } from "../domain/catalog";
+import {
+  defaultTimeForMode,
+  modeForTimestamp,
+  relativeDayLabel,
+  resolveDecisionTimestamp,
+  timeValue,
+  type DecisionTimeMode,
+} from "../domain/decisionTime";
 import {
   answerClarification,
   interpretationFromPreset,
@@ -11,9 +19,12 @@ import { createEntryId } from "../domain/storage";
 
 interface DrinkComposerProps {
   onAdd: (entry: DrinkEntry) => void;
+  onPreviewChange: (entry: DrinkEntry | null) => void;
   entries: DrinkEntry[];
   bedtime: string;
   now: number;
+  restoreDraft?: DrinkEntry | null;
+  isEditing?: boolean;
 }
 
 const EXAMPLES = [
@@ -22,20 +33,6 @@ const EXAMPLES = [
   "Double espresso",
   "Matcha latte 70mg",
 ];
-
-function currentTimeValue(now: number) {
-  const date = new Date(now);
-  return `${String(date.getHours()).padStart(2, "0")}:${String(
-    date.getMinutes(),
-  ).padStart(2, "0")}`;
-}
-
-function timestampForTime(value: string, now: number) {
-  const [hours, minutes] = value.split(":").map(Number);
-  const date = new Date(now);
-  date.setHours(hours, minutes, 0, 0);
-  return Math.min(date.getTime(), now);
-}
 
 function formatRange(lowMg: number, highMg: number) {
   return lowMg === highMg ? `${lowMg}mg` : `${lowMg}–${highMg}mg`;
@@ -56,15 +53,20 @@ function attributeChips(interpretation: Interpretation) {
 
 export function DrinkComposer({
   onAdd,
+  onPreviewChange,
   entries,
   bedtime,
   now,
+  restoreDraft = null,
+  isEditing = false,
 }: DrinkComposerProps) {
   const [mode, setMode] = useState<"describe" | "manual">("describe");
   const [text, setText] = useState("");
   const [interpretation, setInterpretation] =
     useState<Interpretation | null>(null);
-  const [time, setTime] = useState(() => currentTimeValue(now));
+  const [timeMode, setTimeMode] = useState<DecisionTimeMode>("now");
+  const [time, setTime] = useState(() => timeValue(now));
+  const [candidateId, setCandidateId] = useState(() => createEntryId());
   const [customMg, setCustomMg] = useState("");
   const [customMgError, setCustomMgError] = useState("");
   const [manualId, setManualId] = useState("");
@@ -74,22 +76,48 @@ export function DrinkComposer({
     () => (interpretation ? attributeChips(interpretation) : []),
     [interpretation],
   );
-  const bedtimeImpact = useMemo(() => {
+  const candidate = useMemo<DrinkEntry | null>(() => {
     if (!interpretation?.estimate) return null;
-    const candidate: DrinkEntry = {
-      id: "composer-preview",
+    return {
+      id: candidateId,
       label: interpretation.label,
       rawText: interpretation.attributes.rawText,
-      consumedAt: timestampForTime(time, now),
+      consumedAt: resolveDecisionTimestamp(timeMode, time, now),
       attributes: interpretation.attributes,
       estimate: interpretation.estimate,
     };
+  }, [candidateId, interpretation, now, time, timeMode]);
+
+  useEffect(() => {
+    onPreviewChange(candidate);
+  }, [candidate, onPreviewChange]);
+
+  useEffect(() => {
+    if (!restoreDraft) return;
+    setCandidateId(restoreDraft.id);
+    setText(restoreDraft.rawText);
+    setInterpretation({
+      status: "resolved",
+      label: restoreDraft.label,
+      attributes: restoreDraft.attributes,
+      estimate: restoreDraft.estimate,
+      explanation: "Restored from today's journal for review.",
+      engine: "local-baseline",
+    });
+    const restoredMode = modeForTimestamp(restoreDraft.consumedAt, now);
+    setTimeMode(restoredMode);
+    setTime(timeValue(restoreDraft.consumedAt));
+    setMessage("Draft restored. Review it before saving.");
+  }, [now, restoreDraft]);
+
+  const bedtimeImpact = useMemo(() => {
+    if (!candidate) return null;
     const bedtimeAt = nextBedtime(new Date(now), bedtime).getTime();
     return {
       addition: activeRangeAt([candidate], bedtimeAt),
       total: activeRangeAt([...entries, candidate], bedtimeAt),
     };
-  }, [bedtime, entries, interpretation, now, time]);
+  }, [bedtime, candidate, entries, now]);
 
   function parse(value = text) {
     const result = interpretDrink(value);
@@ -128,38 +156,39 @@ export function DrinkComposer({
   }
 
   function logDrink() {
-    if (!interpretation?.estimate) return;
-    const entry: DrinkEntry = {
-      id: createEntryId(),
-      label: interpretation.label,
-      rawText: interpretation.attributes.rawText,
-      consumedAt: timestampForTime(time, now),
-      attributes: interpretation.attributes,
-      estimate: interpretation.estimate,
-    };
-    onAdd(entry);
+    if (!candidate) return;
+    onAdd(candidate);
     setText("");
     setInterpretation(null);
     setCustomMg("");
     setCustomMgError("");
     setManualId("");
-    setTime(currentTimeValue(now));
-    setMessage(`${entry.label} added to today's curve.`);
+    setTimeMode("now");
+    setTime(timeValue(now));
+    setCandidateId(createEntryId());
+    setMessage(`${candidate.label} added to today's curve.`);
   }
 
   return (
-    <section className="composer-card" aria-labelledby="composer-title">
+    <section
+      className={`composer-card ${candidate ? "is-previewing" : ""}`}
+      aria-labelledby="composer-title"
+    >
       <div className="composer-heading">
         <div>
           <span className="eyebrow">Explainable entry</span>
-          <h2 id="composer-title">Tell us what the cup was</h2>
+          <h2 id="composer-title">
+            {candidate ? "Adjust the preview" : "What is the next cup?"}
+          </h2>
         </div>
         <span className="engine-badge" title="No remote model call is made">
           local baseline
         </span>
       </div>
       <p className="section-intro">
-        Describe the cup, then review the match before it changes the curve.
+        {candidate
+          ? "Nothing changes today's journal until you save."
+          : "Describe the cup, then review the match before it changes the curve."}
       </p>
 
       <div className="mode-switch" role="group" aria-label="Drink entry method">
@@ -308,17 +337,16 @@ export function DrinkComposer({
         </div>
       )}
 
-      {interpretation?.estimate && (
-        <div className="interpretation-card">
-          <div className="interpretation-topline">
+      {interpretation?.estimate && candidate && (
+        <div className="interpretation-card compact-confirmation">
+          <div className="preview-identity">
             <div>
-              <span className="eyebrow">Proposed interpretation</span>
+              <span className="eyebrow">Preview · not saved</span>
               <h3>{interpretation.label}</h3>
             </div>
             <div className="estimate-amount">
               <strong>
-                {interpretation.estimate.lowMg ===
-                interpretation.estimate.highMg
+                {interpretation.estimate.lowMg === interpretation.estimate.highMg
                   ? interpretation.estimate.typicalMg
                   : `${interpretation.estimate.lowMg}–${interpretation.estimate.highMg}`}
               </strong>
@@ -326,41 +354,64 @@ export function DrinkComposer({
             </div>
           </div>
 
-          {bedtimeImpact && (
-            <div className="impact-callout">
-              <span>This cup's bedtime impact</span>
-              <strong>
-                {formatRange(
-                  bedtimeImpact.addition.lowMg,
-                  bedtimeImpact.addition.highMg,
-                )}{" "}
-                may still be active from this cup at {bedtime}
-              </strong>
-              <small>
-                {entries.length > 0 &&
-                  `Projected bedtime total: ${formatRange(
-                    bedtimeImpact.total.lowMg,
-                    bedtimeImpact.total.highMg,
-                  )}. `}
-                Range uses 4–6 hour half-life assumptions.
-              </small>
+          <div className="decision-time-row">
+            <span className="metric-label">When would you have this?</span>
+            <div className="time-mode-switch" role="group" aria-label="Drink time">
+              {(
+                [
+                  ["now", "Now"],
+                  ["later", "Later"],
+                  ["already-had", "Already had"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={timeMode === value}
+                  onClick={() => {
+                    setTimeMode(value);
+                    setTime(defaultTimeForMode(value, now));
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
+            {timeMode !== "now" && (
+              <label className="decision-time-input" htmlFor="decision-time">
+                <span>{relativeDayLabel(candidate.consumedAt, now)}</span>
+                <input
+                  id="decision-time"
+                  type="time"
+                  value={time}
+                  onChange={(event) => setTime(event.target.value)}
+                />
+              </label>
+            )}
+          </div>
+
+          {bedtimeImpact && (
+            <p className="compact-impact-copy">
+              This cup adds {formatRange(
+                bedtimeImpact.addition.lowMg,
+                bedtimeImpact.addition.highMg,
+              )} at bedtime; projected total {formatRange(
+                bedtimeImpact.total.lowMg,
+                bedtimeImpact.total.highMg,
+              )}.
+            </p>
           )}
 
           <details className="estimate-details">
-            <summary>Why this estimate?</summary>
+            <summary>Sources & assumptions</summary>
             <div className="estimate-details-content">
               {chips.length > 0 && (
-                <div
-                  className="attribute-list"
-                  aria-label="Extracted attributes"
-                >
+                <div className="attribute-list" aria-label="Extracted attributes">
                   {chips.map((chip) => (
                     <span key={chip}>{chip}</span>
                   ))}
                 </div>
               )}
-
               <p className="interpretation-explanation">
                 {interpretation.explanation}
               </p>
@@ -369,7 +420,6 @@ export function DrinkComposer({
                   <li key={assumption}>{assumption}</li>
                 ))}
               </ul>
-
               <div className="source-row">
                 <span>
                   {interpretation.estimate.source.kind === "manufacturer"
@@ -395,24 +445,17 @@ export function DrinkComposer({
             </div>
           </details>
 
-          <div className="confirmation-row">
-            <div>
-              <label htmlFor="consumed-time">Consumed at</label>
-              <input
-                id="consumed-time"
-                type="time"
-                value={time}
-                onChange={(event) => setTime(event.target.value)}
-              />
-            </div>
-            <button
-              type="button"
-              className="primary-button"
-              onClick={logDrink}
-            >
-              Add to today's curve
-            </button>
-          </div>
+          <button
+            type="button"
+            className="primary-button preview-save-button"
+            onClick={logDrink}
+          >
+            {isEditing
+              ? "Save changes"
+              : timeMode === "later"
+                ? "Save this plan"
+                : "Add to today"}
+          </button>
         </div>
       )}
 

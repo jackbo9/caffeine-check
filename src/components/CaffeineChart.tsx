@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { buildCurve } from "../domain/caffeine";
+import { activeRangeAt, buildCurve } from "../domain/caffeine";
 import type { DrinkEntry } from "../domain/types";
 
 interface CaffeineChartProps {
@@ -10,8 +10,8 @@ interface CaffeineChartProps {
 }
 
 const WIDTH = 760;
-const HEIGHT = 260;
-const PLOT = { left: 34, right: 18, top: 24, bottom: 42 };
+const HEIGHT = 332;
+const PLOT = { left: 48, right: 112, top: 30, bottom: 44 };
 
 function formatTime(value: number) {
   return new Date(value).toLocaleTimeString([], {
@@ -82,6 +82,12 @@ export function CaffeineChart({
     ? buildCurve(entries, startAt, endAt, 40)
     : null;
   const maxValue = Math.max(80, ...curve.map((point) => point.highMg)) * 1.12;
+  const plotWidth = WIDTH - PLOT.left - PLOT.right;
+  const plotHeight = HEIGHT - PLOT.top - PLOT.bottom;
+  const toX = (at: number) =>
+    PLOT.left + ((at - startAt) / (endAt - startAt || 1)) * plotWidth;
+  const toY = (value: number) =>
+    PLOT.top + plotHeight - (value / (maxValue || 1)) * plotHeight;
   const typicalPath = toPath(
     curve.map((point) => ({ at: point.at, value: point.typicalMg })),
     startAt,
@@ -109,14 +115,15 @@ export function CaffeineChart({
     endAt,
     maxValue,
   );
-  const nowX =
-    PLOT.left +
-    ((now - startAt) / (endAt - startAt)) *
-      (WIDTH - PLOT.left - PLOT.right);
-  const bedtimeX =
-    PLOT.left +
-    ((bedtime - startAt) / (endAt - startAt)) *
-      (WIDTH - PLOT.left - PLOT.right);
+  const nowX = toX(now);
+  const bedtimeX = toX(bedtime);
+  const cupX = projectedEntry ? toX(projectedEntry.consumedAt) : null;
+  const currentAtBedtime = activeRangeAt(entries, bedtime).typicalMg;
+  const projectedAtBedtime = activeRangeAt(allEntries, bedtime).typicalMg;
+  const currentLabelY = toY(currentAtBedtime);
+  const projectedLabelY = toY(projectedAtBedtime);
+  const labelsAreClose = Math.abs(projectedLabelY - currentLabelY) < 22;
+  const directLabelX = Math.min(bedtimeX + 10, WIDTH - PLOT.right + 12);
   const ticks = Array.from({ length: 4 }, (_, index) => {
     const at = startAt + ((endAt - startAt) * index) / 3;
     const x =
@@ -146,19 +153,28 @@ export function CaffeineChart({
           </linearGradient>
         </defs>
 
-        {[0.25, 0.5, 0.75, 1].map((ratio) => {
+        {[0, 0.5, 1].map((ratio) => {
           const y =
             PLOT.top +
             (1 - ratio) * (HEIGHT - PLOT.top - PLOT.bottom);
           return (
-            <line
-              key={ratio}
-              x1={PLOT.left}
-              x2={WIDTH - PLOT.right}
-              y1={y}
-              y2={y}
-              className="chart-grid"
-            />
+            <g key={ratio}>
+              <line
+                x1={PLOT.left}
+                x2={WIDTH - PLOT.right}
+                y1={y}
+                y2={y}
+                className="chart-grid"
+              />
+              <text
+                x={PLOT.left - 8}
+                y={y + 4}
+                textAnchor="end"
+                className="chart-axis-label"
+              >
+                {Math.round(maxValue * ratio)}
+              </text>
+            </g>
           );
         })}
 
@@ -178,6 +194,30 @@ export function CaffeineChart({
           y2={HEIGHT - PLOT.bottom}
           className="chart-marker chart-marker-now"
         />
+        {cupX !== null && cupX >= PLOT.left && cupX <= WIDTH - PLOT.right && (
+          <>
+            <line
+              x1={cupX}
+              x2={cupX}
+              y1={PLOT.top}
+              y2={HEIGHT - PLOT.bottom}
+              className="chart-marker chart-marker-cup"
+            />
+            <circle
+              cx={cupX}
+              cy={toY(activeRangeAt(allEntries, projectedEntry!.consumedAt).typicalMg)}
+              r="5"
+              className="chart-cup-dot"
+            />
+            <text
+              x={cupX + 6}
+              y={HEIGHT - PLOT.bottom - 9}
+              className="chart-marker-label"
+            >
+              cup
+            </text>
+          </>
+        )}
         <line
           x1={bedtimeX}
           x2={bedtimeX}
@@ -196,6 +236,25 @@ export function CaffeineChart({
         >
           bedtime
         </text>
+
+        {projectedEntry && (
+          <>
+            <text
+              x={directLabelX}
+              y={projectedLabelY + (labelsAreClose ? -7 : 4)}
+              className="chart-direct-label chart-direct-label-projected"
+            >
+              with cup
+            </text>
+            <text
+              x={directLabelX}
+              y={currentLabelY + (labelsAreClose ? 13 : 4)}
+              className="chart-direct-label chart-direct-label-current"
+            >
+              baseline
+            </text>
+          </>
+        )}
 
         {ticks.map((tick) => (
           <text
@@ -217,14 +276,11 @@ export function CaffeineChart({
       </svg>
       <div className="chart-legend" aria-hidden="true">
         <span>
-          <i className="legend-line" /> typical estimate
-        </span>
-        <span>
           <i className="legend-band" /> plausible range
         </span>
-        {projectedEntry && (
+        {!projectedEntry && (
           <span>
-            <i className="legend-dash" /> before this cup
+            <i className="legend-line" /> typical estimate
           </span>
         )}
       </div>
